@@ -13,11 +13,11 @@ A local MCP endpoint that shares a dedicated Electron runtime across Codex threa
 | Rust stdio launcher | Start or find the shared service, authenticate, forward bytes | One per MCP connection |
 | Shared Rust supervisor | Hold the OS file lock and wait for Node | One per running service |
 | Shared Node endpoint | Official MCP SDK, Puppeteer, ownership, queues, cancellation | Until the last connection closes, then a short cleanup delay |
-| Dedicated Electron per project | Render and operate pages with saved login state | The project's first `open_page` through last page closure |
+| Dedicated Electron per profile | Render and operate pages with saved login state | The profile's first `open_page` through last page closure |
 
 Codex launches Rust through standard MCP stdio. Rust and Node use Unix domain sockets on macOS/Linux and named pipes on Windows. Rust does not parse MCP or implement an internal browser RPC. Node is the only MCP endpoint. A small HMAC-SHA256 greeting authenticates both peers without transmitting the credential and selects the MCP stream or status query. Unix sockets live inside a private directory. There is no MCP TCP listener, HTTP MCP relay, or OS login service.
 
-Each Git worktree root, or working folder outside Git, uses one dedicated Electron process and persistent profile. Callers share project storage but own separate pages. Pages normally remain hidden. Explicit joint viewing shows the same live page without restarting it or interrupting other pages. Puppeteer-core public APIs handle input and accessibility snapshots.
+By default, each Git worktree root, or working folder outside Git, uses one dedicated Electron process and persistent profile. Callers share project storage but own separate pages. Pages normally remain hidden. Explicit joint viewing shows the same live page without restarting it or interrupting other pages. Puppeteer-core public APIs handle input and accessibility snapshots.
 
 ## Joint viewing
 
@@ -35,7 +35,7 @@ Adjust previews are temporary and do not edit source files or perform site save 
 
 Annotations record comments, URLs, rectangles, element tags and selectors, viewport size, and scroll position. They do not automatically collect images or input values. Selecting protected password or 1Password content is refused, as is selecting or saving while a password is entered. Hiding a page preserves its annotations; closing the page or stopping the browser discards them. Navigation keeps earlier annotations available with `current: false` and hides their pins.
 
-Doze automatically loads the official 1Password Chrome extension in persistent profiles. The first click on its toolbar icon opens the sign-in guide. After setup, click the icon to open the extension or right-click it for settings and updates. The extension and its account data use each Doze project's storage, separate from your regular Chrome profile. Extensions are unavailable in temporary sessions. To use the extension independently, turn off desktop app integration in its settings. Touch ID integration has not been verified.
+Doze automatically loads the official 1Password Chrome extension in persistent profiles. The first click on its toolbar icon opens the sign-in guide. After setup, click the icon to open the extension or right-click it for settings and updates. The extension and its account data use the active Doze profile, separate from your regular Chrome profile. Extensions are unavailable in temporary sessions. To use the extension independently, turn off desktop app integration in its settings. Touch ID integration has not been verified.
 
 You can open pages during the initial download. If a page opened before the extension loaded does not show autofill suggestions, reload it. If arbitrary JavaScript runs during the download, Doze loads the extension the next time the browser starts.
 
@@ -75,6 +75,10 @@ The runtime is pinned to Electron 45.3.1 because dialog handling uses an interna
 
 Working folders come automatically from `sandboxCwd` in Codex's experimental `codex/sandbox-state` request metadata. Git enrichment in `workspaces` is not used.
 
+Set `profile_scope` in `~/.config/doze-bworser-mcp/config.json` to choose which projects share login state. Changes take effect after the service restarts.
+
+With `"project"` (the default), profiles are separated as follows.
+
 | Working folder | Storage identity |
 | --- | --- |
 | Inside Git | The worktree root, shared across subfolders and Codex projects using that root |
@@ -82,7 +86,11 @@ Working folders come automatically from `sandboxCwd` in Codex's experimental `co
 
 Symlinks to the same folder share storage. Separate checkouts and worktrees use separate storage. Git-managed folders require the Git executable. If the folder containing the nearest `.git` entry and the root returned by Git do not match, the page opens in an isolated temporary context without saved login state, and the result includes a warning. Temporary contexts are isolated by root thread and working folder and discarded when all their pages close. Saved profiles are left unchanged. Other discovery failures, including failed Git invocations, return an error. Folders outside Git do not invoke Git.
 
-Profiles are stored under `~/.config/doze-bworser-mcp/profiles/electron/<workspace-hash>/`. Existing Chrome profiles are left untouched; the first use after migration requires signing in again. Cookies, localStorage and IndexedDB survive page closure, timeouts, MCP disconnects and service restarts. Session cookies, which Electron normally discards at restart, are saved separately using OS encryption and restored without changing expiration attributes. Signing out removes the saved cookies too. Unavailable secure encryption causes an error rather than plaintext storage. Previous pages and operations are never replayed. Site-side expiry, revocation or unsaved changes before a crash can still require signing in again.
+With `"project"`, profiles are stored under `~/.config/doze-bworser-mcp/profiles/electron/<workspace-hash>/`.
+
+With `"profile_scope": "shared"`, all projects use one Electron process and one profile at `~/.config/doze-bworser-mcp/profiles/electron/shared/`. They share cookies, login state and extensions, including 1Password. Tabs remain grouped by project, and temporary sessions stay isolated. Switching scopes does not transfer login state, so you need to sign in again when using a new profile.
+
+Existing Chrome profiles are left untouched; the first use after migration requires signing in again. Cookies, localStorage and IndexedDB survive page closure, timeouts, MCP disconnects and service restarts. Session cookies, which Electron normally discards at restart, are saved separately using OS encryption and restored without changing expiration attributes. Signing out removes the saved cookies too. Unavailable secure encryption causes an error rather than plaintext storage. Previous pages and operations are never replayed. Site-side expiry, revocation or unsaved changes before a crash can still require signing in again.
 
 Profiles contain authentication data: do not commit or publish them. On Unix, profile directories are accessible only to their owner. Sign out through the target site. To remove all saved project data, close every MCP connection, confirm the service has exited with `doze-bworser-mcp status`, then delete the `profiles` directory.
 
@@ -164,7 +172,7 @@ Use `inspect_page` before element operations. Only references from the latest co
 - Queue waiting and active execution each default to 20 seconds. Browser startup and target listing are bounded too. Dialog input does not inherit an independent CDP deadline. Queued canceled or expired calls do not execute. Active cancellation or timeout closes the uncertain page; external effects may already have happened. Calls are never retried automatically. A page that blocks navigation through `beforeunload` stays open and the navigation returns an error; approving that departure through MCP is not supported.
 - A dialog response does not release the page's operation slot. The original operation stays tracked, its execution deadline pauses during dialog input, and ordinary operations cannot overlap it. `handle_dialog` resumes and waits for it. A dialog during `open_page` reports the retained `page_id` in the error.
 - `close_page` interrupts active work. Cancellation before closure begins leaves the page alone; once begun, closure continues to completion. If page allocation cannot be canceled safely or page cleanup hangs, the affected dedicated browser is terminated, losing its other pages too.
-- Closing a project's last page stops its Electron process and retains its profile. Temporary profiles used by non-Codex clients are removed. Node remains while MCP clients are connected and exits after the last disconnect. If Node or Electron fails, affected pages are lost; reconnect and open a new page. Started browser actions are not replayed. Before MCP forwarding starts, startup disconnects and stopping notices reconnect within a 10-second budget. Authentication failures and started MCP requests are never retried.
+- Closing the last page using a profile stops its Electron process and retains its profile. Temporary profiles used by non-Codex clients are removed. Node remains while MCP clients are connected and exits after the last disconnect. If Node or Electron fails, affected pages are lost; reconnect and open a new page. Started browser actions are not replayed. Before MCP forwarding starts, startup disconnects and stopping notices reconnect within a 10-second budget. Authentication failures and started MCP requests are never retried.
 - A successful input operation is not proof that an external business action succeeded. Check the resulting page when necessary.
 
 Accessibility formatting uses code derived from Chrome DevTools MCP under Apache-2.0. Its license and attribution are retained in `runtime/vendor`.

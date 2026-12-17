@@ -26,6 +26,19 @@ pub struct Config {
     pub electron_path: PathBuf,
     #[serde(default = "default_timeout")]
     pub operation_timeout_seconds: u64,
+    #[serde(
+        default,
+        deserialize_with = "present_scope",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub profile_scope: Option<Value>,
+}
+
+// Explicit null must reach the daemon for validation, unlike an omitted setting.
+fn present_scope<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 fn default_timeout() -> u64 {
     20
@@ -69,13 +82,14 @@ pub fn local_config() -> Result<(PathBuf, Config)> {
         .write(true)
         .open(directory.join("bootstrap.lock"))?;
     lock.lock()?;
-    let token = if path.exists() {
-        read_config(&path)?.token
+    let (token, profile_scope) = if path.exists() {
+        let existing = read_config(&path)?;
+        (existing.token, existing.profile_scope)
     } else {
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes)
             .map_err(|error| anyhow::anyhow!("Cannot generate service token: {error}"))?;
-        hex::encode(bytes)
+        (hex::encode(bytes), None)
     };
     #[cfg(unix)]
     let socket_path = {
@@ -104,6 +118,7 @@ pub fn local_config() -> Result<(PathBuf, Config)> {
     }
     let config = Config {
         token,
+        profile_scope,
         socket_path,
         node_path: std::env::var_os("DOZE_NODE_PATH")
             .map(PathBuf::from)

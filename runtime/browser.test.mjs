@@ -1,3 +1,4 @@
+import { workspaceKey } from './profiles.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -71,3 +72,39 @@ test('a popup dialog can be answered before Puppeteer Page is available', async 
   await manager.call(caller, 'handle_dialog', { page_id: 'popup', accept: true, prompt_text: 'answer' });
   assert.equal(text, 'answer');
 });
+
+test('invalid profile scopes fail at startup', () => {
+  for (const profile_scope of ['unknown', '', null, false, 0, ['shared']]) {
+    assert.throws(() => new BrowserManager({ profile_scope }), /profile_scope/);
+  }
+});
+
+for (const scope of [undefined, 'project', 'shared']) {
+  test(`profile scope ${scope ?? 'default'} selects engines and paths independently of tab groups`, async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'doze-scope-'));
+    const profiles = join(directory, 'profiles');
+    const config = { electron_path: 'fixture', operation_timeout_seconds: 1 };
+    if (scope !== undefined) config.profile_scope = scope;
+    const manager = new BrowserManager(config, new Map(), profiles);
+    t.after(async () => { await manager.closeWhere(() => true); await rm(directory, { recursive: true, force: true }); });
+    t.mock.method(ElectronEngine, 'launch', async (_, profile) => Object.assign(fakeEngine(), { profile }));
+    const open = async (thread, cwd) => {
+      const { page_id } = await manager.call({ thread, cwd }, 'open_page', { url: 'about:blank' });
+      return manager.pages.get(page_id);
+    };
+    const folders = ['one', 'two'].map(name => join(directory, name));
+    await Promise.all(folders.map(folder => mkdir(folder)));
+    const [one, two] = await Promise.all(folders.map((cwd, i) => open(String(i), cwd)));
+    const shared = scope === 'shared';
+    assert.equal(one.engine === two.engine, shared);
+    assert.notEqual(one.group, two.group);
+    for (const [i, page] of [one, two].entries()) {
+      assert.equal(page.group.partition, 'persist:project');
+      const expected = shared ? 'shared' : await workspaceKey(folders[i]);
+      assert.equal(page.engine.profile, join(profiles, 'electron', expected));
+    }
+    const temporary = await open('temporary');
+    assert.equal(temporary.engine.profile, undefined);
+    assert.match(temporary.group.partition, /^temporary:/);
+  });
+}

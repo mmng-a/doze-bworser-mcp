@@ -42,6 +42,10 @@ export function validateUrl(value) {
 /** The sole owner of Chromium, contexts, pages, and operation controllers. */
 export class BrowserManager {
   constructor(config, parents = new Map(), profilesDirectory) {
+    const { profile_scope = 'project' } = config;
+    if (profile_scope !== 'project' && profile_scope !== 'shared') {
+      throw new Error('profile_scope must be "project" or "shared"');
+    }
     this.config = config;
     this.parents = parents;
     this.profilesDirectory = profilesDirectory;
@@ -101,7 +105,8 @@ export class BrowserManager {
     }
     // An uncertain folder must not reuse another temporary folder's login state.
     const root = project ?? JSON.stringify([threadRoot, temporaryFolder ?? null]);
-    const key = project ? `project:${project}` : 'temporary';
+    const profileKey = project && this.config.profile_scope === 'shared' ? 'shared' : project;
+    const key = profileKey ? `project:${profileKey}` : 'temporary';
     if (!this.config.electron_path) {
       this.download ??= import('./electron.mjs').then(module => module.electronPath()).catch(error => { this.download = null; throw error; });
       let abort;
@@ -119,7 +124,7 @@ export class BrowserManager {
       if (Date.now() - queuedAt >= this.timeout) throw new Error('Timed out waiting to open a page; request was not executed');
       let engine = this.engines.get(key);
       if (!engine) {
-        const profile = project ? await prepareProfile(join(this.profilesDirectory, 'electron'), project) : undefined;
+        const profile = profileKey ? await prepareProfile(join(this.profilesDirectory, 'electron'), profileKey) : undefined;
         engine = await ElectronEngine.launch(this.config.electron_path, profile, this.timeout, signal);
         engine.groups = new Map();
         this.engines.set(key, engine);
